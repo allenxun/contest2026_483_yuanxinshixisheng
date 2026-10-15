@@ -5,6 +5,10 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 object K7Protocol {
@@ -59,6 +63,14 @@ object K7Protocol {
     }
     const val CONNECT_TIMEOUT_MS = 120000L
     const val SCAN_TIMEOUT_MS = 60000L
+    fun timePayload(nowMillis: Long = System.currentTimeMillis(), timeZone: TimeZone = TimeZone.getDefault()): ByteArray {
+        val text = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
+            isLenient = false
+            this.timeZone = timeZone
+        }.format(Date(nowMillis))
+        require(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}").matches(text))
+        return text.toByteArray(Charsets.US_ASCII)
+    }
     fun validIp(raw: String?): Boolean {
         if (raw == null || !Regex("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}").matches(raw)) return false
         val parts = raw.split('.')

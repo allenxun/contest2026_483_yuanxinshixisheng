@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Base64
+import java.util.TimeZone
 
 class K7ProtocolTest {
     private fun ap(encoded: String = "TGFuc2Vl", band: String = "2.4G", rssi: Int = -45) =
@@ -157,5 +158,12 @@ class K7ProtocolTest {
         assertEquals(120000L,K7Protocol.CONNECT_TIMEOUT_MS)
         assertEquals(60000L,K7Protocol.SCAN_TIMEOUT_MS)
         assertFalse(K7Protocol.isTerminalEvent("wifi_connecting"))
+    }
+    @Test fun localTimePayloadIsExactPlainTextWithoutLineFeed() {
+        val payload = K7Protocol.timePayload(0L, TimeZone.getTimeZone("UTC"))
+        assertEquals("1970-01-01 00:00:00", payload.toString(Charsets.UTF_8))
+        assertEquals(19, payload.size)
+        assertFalse(payload.contains(10.toByte()))
+        assertFalse(payload.contains('{'.code.toByte()))
     }
 }

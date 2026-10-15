@@ -21,6 +21,8 @@ class K7ProvisioningClient(context: Context, private val listener: Listener) {
         fun onWifiConnecting() {}
         fun onWifiConnected(ip: String) {}
         fun onWifiConnected(ip: String, stored: Boolean?) { onWifiConnected(ip) }
+        fun onTimeSent(value: String) {}
+        fun onTimeSendFailed(message: String) {}
         fun onStatusChecking() {}
         fun onScanStarted() {}
         fun onNetworkStatus(connected: Boolean, ip: String?) {}
@@ -42,6 +44,7 @@ class K7ProvisioningClient(context: Context, private val listener: Listener) {
     val busy get() = operation != null
     private var operation: String? = null
     private var scanAfterStatus = false
+    private var timeSyncText: String? = null
     private var requestId = 0
     private var activeId: Int? = null
     private var targetSsid: String? = null
@@ -104,6 +107,7 @@ class K7ProvisioningClient(context: Context, private val listener: Listener) {
         writer?.value = byteArrayOf()
         offset = 0; lastPartSize = 0
         scanAfterStatus = false
+        timeSyncText = null
         operation = null; activeId = null; accumulator = null; pendingTerminal = null; targetSsid = null
     }
     private fun release() {
@@ -118,10 +122,15 @@ class K7ProvisioningClient(context: Context, private val listener: Listener) {
     }
     private fun fail(message: String, disconnect: Boolean = false) {
         if (disposed) return
+        val failedOperation = operation
         val wasReady = ready
         val tip = if (operation == "submit_credentials") "未确认设备收到：$message" else message
         finishOperation()
         if (disconnect) release()
+        if (failedOperation == "time_sync") {
+            listener.onTimeSendFailed(message)
+            return
+        }
         if (disconnect && wasReady) listener.onDisconnected()
         listener.onError(tip)
     }
@@ -169,6 +178,15 @@ class K7ProvisioningClient(context: Context, private val listener: Listener) {
         listener.onStatusChecking()
         timeout(15000); send(K7Protocol.request(id, "status"))
     }
+    fun sendCurrentTime(nowMillis: Long = System.currentTimeMillis()) {
+        if (!ready) { listener.onTimeSendFailed("蓝牙未就绪"); return }
+        if (busy) { listener.onTimeSendFailed("设备正在处理其他请求"); return }
+        val payload = K7Protocol.timePayload(nowMillis)
+        val value = payload.toString(Charsets.US_ASCII)
+        operation = "time_sync"
+        timeSyncText = value
+        send(payload)
+    }
     private fun nextId(): Int { requestId = requestId % 65535 + 1; return requestId }
     private fun send(bytes: ByteArray) {
         command = bytes; offset = 0
@@ -180,7 +198,15 @@ class K7ProvisioningClient(context: Context, private val listener: Listener) {
         val current = gatt ?: return fail("蓝牙已断开", true)
         val characteristic = writer ?: return fail("设备写通道不可用", true)
         if (offset >= data.size) {
+            val sentTime = timeSyncText
+            val sentTimeOperation = operation == "time_sync"
             data.fill(0); command = null
+            if (sentTimeOperation) {
+                finishOperation()
+                if (sentTime != null) listener.onTimeSent(sentTime)
+                else listener.onTimeSendFailed("时间数据无效")
+                return
+            }
             pendingTerminal?.let {
                 pendingTerminal = null
                 try { process(it) } catch (_: Exception) { fail("设备返回数据不完整或格式错误，请重试", true) }

@@ -288,6 +288,20 @@ class OpenVelaConnectActivity : AppCompatActivity() {
             override fun onWifiConnected(ip: String, stored: Boolean?) {
                 if (isFinishing || isDestroyed) return
                 showNetworkSuccess(ip, connectingSsid, stored)
+                setWifiBusy(true)
+                tvDeviceCount.text = "联网成功，正在同步设备时间…"
+                client.sendCurrentTime()
+            }
+            override fun onTimeSent(value: String) {
+                if (isFinishing || isDestroyed) return
+                setWifiBusy(false)
+                tvDeviceCount.text = "设备时间已同步：$value"
+            }
+            override fun onTimeSendFailed(message: String) {
+                if (isFinishing || isDestroyed) return
+                setWifiBusy(false)
+                tvDeviceCount.text = "联网成功，但时间同步失败：$message"
+                Toast.makeText(this@OpenVelaConnectActivity, "设备时间同步失败", Toast.LENGTH_LONG).show()
             }
             override fun onStatusChecking() {
                 if (isFinishing || isDestroyed) return
