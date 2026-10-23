@@ -12,7 +12,11 @@ import org.json.JSONObject
 /** Dedicated GATT session for K7. Does not change the shared care-device protocol. */
 @SuppressLint("MissingPermission")
 class K7ProvisioningClient(context: Context, private val listener: Listener) {
-    private companion object { var activeClient: K7ProvisioningClient? = null }
+    private companion object {
+        var activeClient: K7ProvisioningClient? = null
+        const val GATT_ERROR = 133
+        const val SUBSCRIPTION_RECONNECT_DELAY_MS = 2000L
+    }
     interface Listener {
         fun onReady(capabilities: K7Protocol.Capabilities)
         fun onDisconnected()
@@ -61,6 +65,9 @@ class K7ProvisioningClient(context: Context, private val listener: Listener) {
     private var readyTimer: Runnable? = null
     private var partialTimer: Runnable? = null
     private var bondTimer: Runnable? = null
+    private var reconnectTimer: Runnable? = null
+    private var setupAttemptIndex = 0
+    private var subscriptionReconnectUsed = false
     private var bondDeadline = 0L
     private var subscriptionInFlight = false
     private var readInFlight = false
@@ -77,6 +84,7 @@ class K7ProvisioningClient(context: Context, private val listener: Listener) {
     }
     private fun attempt(device: BluetoothDevice, attemptIndex: Int, token: Int) {
         if (disposed || token != epoch || activeClient !== this) return
+        setupAttemptIndex = attemptIndex
         try {
             gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
             readyTimer = Runnable {
@@ -91,13 +99,32 @@ class K7ProvisioningClient(context: Context, private val listener: Listener) {
     private fun cancelTimer(timer: Runnable?) { timer?.let(main::removeCallbacks) }
     private fun releaseGatt() {
         cancelTimer(readyTimer); readyTimer = null
-        try { gatt?.disconnect() } catch (_: Exception) {}
-        try { gatt?.close() } catch (_: Exception) {}
-        gatt = null; ready = false; writer = null; status = null; notification = null; readInFlight = false
+        cancelTimer(reconnectTimer); reconnectTimer = null
+        val previous = gatt
+        gatt = null
+        try { previous?.disconnect() } catch (_: Exception) {}
+        try { previous?.close() } catch (_: Exception) {}
+        ready = false; writer = null; status = null; notification = null; readInFlight = false
         framer.reset(); partialStartedAt = 0
         cancelTimer(partialTimer); partialTimer = null
         cancelTimer(bondTimer); bondTimer = null
         bondDeadline = 0L; subscriptionInFlight = false
+    }
+    private fun reconnectAfterSubscriptionError(current: BluetoothGatt): Boolean {
+        if (current !== gatt || disposed || ready || operation != null || subscriptionReconnectUsed) return false
+        subscriptionReconnectUsed = true
+        val device = current.device
+        val token = epoch
+        val attemptIndex = setupAttemptIndex
+        // Recover setup only, once per connect(). Keep the UI waiting and never replay a command.
+        releaseGatt()
+        capabilities = null
+        android.util.Log.w("K7Provision", "Notification subscription returned 133; reconnecting BLE setup once")
+        reconnectTimer = Runnable {
+            reconnectTimer = null
+            attempt(device, attemptIndex, token)
+        }.also { main.postDelayed(it, SUBSCRIPTION_RECONNECT_DELAY_MS) }
+        return true
     }
     private fun finishOperation() {
         cancelTimer(operationTimer); operationTimer = null
@@ -114,6 +141,7 @@ class K7ProvisioningClient(context: Context, private val listener: Listener) {
         if (activeClient === this) activeClient = null
         epoch++
         finishOperation(); releaseGatt(); capabilities = null
+        subscriptionReconnectUsed = false
     }
     fun close() {
         disposed = true
@@ -455,9 +483,10 @@ class K7ProvisioningClient(context: Context, private val listener: Listener) {
             } catch (_: Exception) { fail("设备配网服务或通知订阅不可用", true) }
         }
         override fun onDescriptorWrite(current: BluetoothGatt, descriptor: BluetoothGattDescriptor, code: Int) = dispatch {
-            if (current !== gatt || disposed || descriptor.characteristic.uuid != K7Protocol.NOTIFY || descriptor.uuid != K7Protocol.CCCD) return@dispatch
+            if (current !== gatt || disposed || !subscriptionInFlight || descriptor.characteristic.uuid != K7Protocol.NOTIFY || descriptor.uuid != K7Protocol.CCCD) return@dispatch
             subscriptionInFlight = false
             if (code == BluetoothGatt.GATT_SUCCESS) readCapabilities()
+            else if (code == GATT_ERROR && reconnectAfterSubscriptionError(current)) return@dispatch
             else if (code == BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION || code == 15) {
                 if (current.device.bondState != BluetoothDevice.BOND_BONDED) waitForBondAndSubscribe()
                 else fail("蓝牙加密密钥已失效，请在系统蓝牙设置中取消 K7 配对后重新连接", true)
